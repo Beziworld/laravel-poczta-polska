@@ -7,6 +7,7 @@ namespace Beziworld\PocztaPolska;
 use Beziworld\PocztaPolska\Enums\PrintFormat;
 use Beziworld\PocztaPolska\Enums\PrintResolution;
 use Beziworld\PocztaPolska\Exceptions\InvalidConfiguration;
+use Beziworld\PocztaPolska\Support\RetryPolicy;
 
 /**
  * Validated, immutable configuration of one Poczta Polska account.
@@ -49,6 +50,8 @@ final readonly class PocztaPolskaConfig
         public bool $trackingInPolish = true,
         public ?string $endpoint = null,
         public ?string $trackingEndpoint = null,
+        public int $retryAttempts = 3,
+        public int $retrySleep = 200,
     ) {}
 
     /**
@@ -76,6 +79,8 @@ final readonly class PocztaPolskaConfig
             trackingInPolish: strtolower($string($tracking, 'language') ?? 'pl') !== 'en',
             endpoint: $string($config, 'endpoint'),
             trackingEndpoint: $string($tracking, 'endpoint'),
+            retryAttempts: self::positiveInt(data_get($config, 'retry.attempts'), 3),
+            retrySleep: self::positiveInt(data_get($config, 'retry.sleep'), 200),
         );
     }
 
@@ -90,6 +95,11 @@ final readonly class PocztaPolskaConfig
     public function trackingEndpoint(): string
     {
         return $this->trackingEndpoint ?? self::TRACKING_ENDPOINT;
+    }
+
+    public function retryPolicy(): RetryPolicy
+    {
+        return new RetryPolicy($this->retryAttempts, $this->retrySleep);
     }
 
     /**
@@ -111,5 +121,10 @@ final readonly class PocztaPolskaConfig
             $this->username ?? throw InvalidConfiguration::missing('username', 'POCZTA_POLSKA_USERNAME'),
             $this->password ?? throw InvalidConfiguration::missing('password', 'POCZTA_POLSKA_PASSWORD'),
         ];
+    }
+
+    private static function positiveInt(mixed $value, int $default): int
+    {
+        return is_numeric($value) && (int) $value >= 1 ? (int) $value : $default;
     }
 }

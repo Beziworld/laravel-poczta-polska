@@ -7,6 +7,7 @@ namespace Beziworld\PocztaPolska;
 use Beziworld\PocztaPolska\Exceptions\InvalidConfiguration;
 use Illuminate\Contracts\Config\Repository as Config;
 use Illuminate\Http\Client\Factory as HttpFactory;
+use Psr\Log\LoggerInterface;
 
 /**
  * Resolves Poczta Polska clients for any number of accounts.
@@ -28,6 +29,7 @@ final class PocztaPolskaManager
     public function __construct(
         private readonly HttpFactory $http,
         private readonly Config $config,
+        private readonly ?LoggerInterface $logger = null,
     ) {}
 
     /**
@@ -39,7 +41,7 @@ final class PocztaPolskaManager
     {
         $name ??= $this->getDefaultConnection();
 
-        return $this->clients[$name] ??= new ENadawcaClient($this->http, $this->configFor($name), $name);
+        return $this->clients[$name] ??= new ENadawcaClient($this->http, $this->configFor($name), $name, $this->logger);
     }
 
     /**
@@ -57,7 +59,11 @@ final class PocztaPolskaManager
      */
     public function using(PocztaPolskaConfig|array $config): ENadawcaClient
     {
-        return new ENadawcaClient($this->http, $config instanceof PocztaPolskaConfig ? $config : PocztaPolskaConfig::fromArray(self::merge($this->shared(), $config)));
+        return new ENadawcaClient(
+            $this->http,
+            $config instanceof PocztaPolskaConfig ? $config : PocztaPolskaConfig::fromArray(self::merge($this->shared(), $config)),
+            logger: $this->logger,
+        );
     }
 
     public function getDefaultConnection(): string

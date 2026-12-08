@@ -5,6 +5,9 @@ declare(strict_types=1);
 namespace Beziworld\PocztaPolska\Facades;
 
 use Beziworld\PocztaPolska\PocztaPolskaManager;
+use Beziworld\PocztaPolska\Testing\PocztaPolskaFake;
+use Closure;
+use Illuminate\Http\Client\Factory as HttpFactory;
 use Illuminate\Support\Facades\Facade;
 
 /**
@@ -42,8 +45,91 @@ use Illuminate\Support\Facades\Facade;
  */
 final class PocztaPolska extends Facade
 {
+    /**
+     * Replaces Poczta Polska HTTP responses with canned ones for the current test.
+     *
+     * @param array<string, mixed> $responses Overrides keyed by an API path pattern, see PocztaPolskaFake::fake().
+     */
+    public static function fake(array $responses = []): PocztaPolskaFake
+    {
+        return self::testDouble()->fake($responses);
+    }
+
+    /**
+     * @param (Closure(\Illuminate\Http\Client\Request): bool)|null $callback
+     */
+    public static function assertSent(?Closure $callback = null): void
+    {
+        self::testDouble()->assertSent($callback);
+    }
+
+    /**
+     * @param (Closure(\Illuminate\Http\Client\Request): bool)|null $callback
+     */
+    public static function assertNotSent(?Closure $callback = null): void
+    {
+        self::testDouble()->assertNotSent($callback);
+    }
+
+    public static function assertSentCount(int $count): void
+    {
+        self::testDouble()->assertSentCount($count);
+    }
+
+    public static function assertNothingSent(): void
+    {
+        self::testDouble()->assertNothingSent();
+    }
+
+    /**
+     * @param (Closure(string): bool)|null $callback Receives the raw SOAP request body.
+     */
+    public static function assertShipmentCreated(?Closure $callback = null): void
+    {
+        self::testDouble()->assertShipmentCreated($callback);
+    }
+
+    public static function assertLabelRequested(?string $guid = null): void
+    {
+        self::testDouble()->assertLabelRequested($guid);
+    }
+
+    public static function assertEnvelopeSent(): void
+    {
+        self::testDouble()->assertEnvelopeSent();
+    }
+
+    /**
+     * @param (Closure(\Illuminate\Http\Client\Request): bool)|null $callback
+     * @return \Illuminate\Support\Collection<int, \Illuminate\Http\Client\Request>
+     */
+    public static function recorded(?Closure $callback = null): \Illuminate\Support\Collection
+    {
+        return self::testDouble()->recorded($callback);
+    }
+
     protected static function getFacadeAccessor(): string
     {
         return PocztaPolskaManager::class;
+    }
+
+    /**
+     * Test double covering the default endpoints and every endpoint overridden in the configuration.
+     */
+    private static function testDouble(): PocztaPolskaFake
+    {
+        $app = static::getFacadeApplication();
+        $config = $app?->make('config')->get('poczta-polska', []);
+        $endpoints = [];
+
+        foreach ([$config, ...(is_array($config) && is_array($config['connections'] ?? null) ? array_values($config['connections']) : [])] as $options) {
+            foreach (['endpoint', 'tracking.endpoint'] as $key) {
+                if (is_array($options) && is_string($endpoint = data_get($options, $key)) && $endpoint !== '') {
+                    $endpoints[] = $endpoint;
+                }
+            }
+        }
+
+        return new PocztaPolskaFake($app?->make(HttpFactory::class) ?? new HttpFactory(), $endpoints);
     }
 }

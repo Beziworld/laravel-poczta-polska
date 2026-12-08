@@ -145,6 +145,70 @@ PocztaPolska::tracking()->maxShipments();
 Publiczne dane (`sledzeniepp` / `PPSA`) Poczta Polska udostępnia do jednorazowych zapytań i testów. Do ruchu
 produkcyjnego zamów dedykowane konto.
 
+## Śledzenie statusów
+
+Poczta Polska nie wysyła webhooków ze statusami, więc `poczta-polska:track` odpytuje usługę śledzenia i wysyła event
+`ShipmentStatusChanged`, gdy ostatnie zdarzenie przesyłki ma nowy kod (pierwsze sprawdzenie numeru też wysyła event).
+Ostatnio widziany kod jest trzymany w cache (`POCZTA_POLSKA_TRACKING_CACHE_STORE`, `POCZTA_POLSKA_TRACKING_TTL`
+w sekundach, domyślnie 30 dni). Błąd jednego numeru jest raportowany, a pozostałe są sprawdzane dalej; komenda kończy
+się wtedy kodem błędu. `--connection` wybiera dane śledzenia skonfigurowanego połączenia.
+
+```bash
+php artisan poczta-polska:track PX6000279796 PX6000279797
+```
+
+Bez argumentów komenda śledzi numery zwrócone przez resolver ustawiony w `poczta-polska.tracking.resolver` (klasa
+wywoływalna rozwiązywana z kontenera):
+
+```php
+// config/poczta-polska.php: 'tracking' => [..., 'resolver' => App\Shipping\UndeliveredPocztaShipments::class],
+final class UndeliveredPocztaShipments
+{
+    public function __invoke(): iterable
+    {
+        return Order::query()->whereNotNull('pp_tracking_number')->whereNull('delivered_at')
+            ->where('shipped_at', '>=', now()->subDays(30))->pluck('pp_tracking_number');
+    }
+}
+
+// routes/console.php
+Schedule::command('poczta-polska:track')->everyThirtyMinutes()->withoutOverlapping();
+```
+
+Publiczne konto śledzenia sprawdza jedną przesyłkę na zapytanie; przy wielu przesyłkach poproś o dedykowane konto.
+
+## Testy w aplikacji
+
+`PocztaPolska::fake()` odpowiada na wywołania e-Nadawcy i śledzenia przygotowanymi kopertami SOAP dobranymi według
+operacji, na każdym endpoincie każdego skonfigurowanego połączenia, więc w testach działają prawdziwi klienci i obiekty
+danych, bez połączenia z siecią. Asercje widzą tylko zapytania wysłane do Poczty Polskiej.
+
+```php
+use Beziworld\PocztaPolska\Facades\PocztaPolska;
+
+PocztaPolska::fake();   // addShipment PX6000279796, etykieta PDF, zbiór 987654, doręczenie w śledzeniu
+PocztaPolska::fake(['sprawdzPrzesylkePl' => '<ax21:numer>PX1</ax21:numer><ax21:status>-1</ax21:status>']);   // nadpisanie
+
+PocztaPolska::assertShipmentCreated(fn (string $soapBody) => str_contains($soapBody, 'Kowalski'));
+PocztaPolska::assertLabelRequested($guid);
+PocztaPolska::assertEnvelopeSent();
+PocztaPolska::assertNothingSent();
+```
+
+## Niezawodność i diagnostyka
+
+- **Ponawianie:** błędy połączenia, HTTP 429 i 5xx śledzenia oraz operacji e-Nadawcy tylko do odczytu (wydruki, status
+  i zawartość zbioru, urzędy, placówki, karty, GUID) są ponawiane z rosnącym opóźnieniem
+  (`POCZTA_POLSKA_RETRY_ATTEMPTS=3`, `POCZTA_POLSKA_RETRY_SLEEP=200` ms, `1` wyłącza; `retry` można nadpisać
+  w połączeniu). Błędy SOAP (Fault) są odpowiedzią usługi i nie są ponawiane. Operacje zmieniające dane
+  (`addShipment`, `sendEnvelope`, `clearEnvelope`, `createEnvelopeBufor`, ...) nigdy nie są ponawiane.
+- **Logi:** `POCZTA_POLSKA_LOG_CHANNEL` wskazuje kanał logów, do którego trafia metoda, URL, status i czas każdego
+  zapytania każdego połączenia. Treść SOAP, nagłówki i dane dostępowe nigdy nie są logowane.
+- **Sprawdzenie połączenia:** `php artisan poczta-polska:ping [--connection=warehouse]` weryfikuje dane e-Nadawcy
+  operacją `hello`, tylko do odczytu.
+- **About:** `php artisan about` pokazuje domyślne połączenie, liczbę połączeń, środowisko, obecność danych e-Nadawcy,
+  konto śledzenia (publiczne lub własne), resolver śledzenia i kanał logów.
+
 ## Wiele kont
 
 ```php

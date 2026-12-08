@@ -145,6 +145,81 @@ PocztaPolska::tracking()->maxShipments();
 The public credentials (`sledzeniepp` / `PPSA`) are published by Poczta Polska for one-off queries and development.
 Request a dedicated account for production traffic.
 
+## Status tracking
+
+Poczta Polska has no status webhook, so `poczta-polska:track` polls the tracking service and dispatches
+`ShipmentStatusChanged` whenever the latest event of a shipment has a new code (the first check of a shipment
+dispatches too). The last seen code is kept in the cache (`POCZTA_POLSKA_TRACKING_CACHE_STORE`,
+`POCZTA_POLSKA_TRACKING_TTL` seconds, 30 days by default). An error for one shipment is reported and the others are
+still checked; the command then exits with a failure code. `--connection` selects the tracking credentials of a
+configured connection.
+
+```bash
+php artisan poczta-polska:track PX6000279796 PX6000279797
+```
+
+Without arguments the command tracks the numbers returned by a resolver configured in
+`poczta-polska.tracking.resolver` (an invokable class resolved from the container):
+
+```php
+// config/poczta-polska.php: 'tracking' => [..., 'resolver' => App\Shipping\UndeliveredPocztaShipments::class],
+final class UndeliveredPocztaShipments
+{
+    public function __invoke(): iterable
+    {
+        return Order::query()->whereNotNull('pp_tracking_number')->whereNull('delivered_at')
+            ->where('shipped_at', '>=', now()->subDays(30))->pluck('pp_tracking_number');
+    }
+}
+
+// routes/console.php
+Schedule::command('poczta-polska:track')->everyThirtyMinutes()->withoutOverlapping();
+
+// a listener
+Event::listen(function (Beziworld\PocztaPolska\Events\ShipmentStatusChanged $event) {
+    if ($event->isDelivered()) {
+        Order::where('pp_tracking_number', $event->trackingNumber)->update(['delivered_at' => $event->event->occurredAt]);
+    }
+});
+```
+
+The public tracking account checks one shipment per request, so for many shipments request a dedicated account.
+
+## Testing your application
+
+`PocztaPolska::fake()` answers e-Nadawca and tracking calls with canned SOAP envelopes chosen by operation, on every
+endpoint of every configured connection, so the real clients and data objects run in your tests without network
+access. Assertions see only requests sent to Poczta Polska.
+
+```php
+use Beziworld\PocztaPolska\Facades\PocztaPolska;
+
+PocztaPolska::fake();   // addShipment PX6000279796, PDF label, envelope 987654, delivered tracking
+PocztaPolska::fake(['sprawdzPrzesylkePl' => '<ax21:numer>PX1</ax21:numer><ax21:status>-1</ax21:status>']);   // override
+
+$this->post('/orders/1001/ship');
+
+PocztaPolska::assertShipmentCreated(fn (string $soapBody) => str_contains($soapBody, 'Kowalski'));
+PocztaPolska::assertLabelRequested($guid);
+PocztaPolska::assertEnvelopeSent();
+PocztaPolska::assertSentCount(3);
+PocztaPolska::assertNothingSent();
+```
+
+## Reliability and diagnostics
+
+- **Retries:** connection errors, HTTP 429 and 5xx responses of tracking and of read-only e-Nadawca operations
+  (prints, envelope status and contents, offices, points, cards, GUIDs) are retried with an exponential delay
+  (`POCZTA_POLSKA_RETRY_ATTEMPTS=3`, `POCZTA_POLSKA_RETRY_SLEEP=200` ms, `1` disables it; `retry` can be overridden
+  per connection). SOAP faults are answers, not transient failures, and are not repeated. Operations that change data
+  (`addShipment`, `sendEnvelope`, `clearEnvelope`, `createEnvelopeBufor`, ...) are never retried.
+- **Logging:** set `POCZTA_POLSKA_LOG_CHANNEL` to a log channel to record the method, URL, status and duration of
+  every request of every connection. SOAP bodies, headers and credentials are never logged.
+- **Health check:** `php artisan poczta-polska:ping [--connection=warehouse]` verifies the e-Nadawca credentials with
+  the read-only `hello` operation.
+- **About:** `php artisan about` shows the default connection, the number of connections, the environment, whether
+  e-Nadawca credentials are set, the tracking account (public or own), the tracking resolver and the log channel.
+
 ## Multiple accounts
 
 ```php

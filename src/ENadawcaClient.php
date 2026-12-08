@@ -24,10 +24,12 @@ use Beziworld\PocztaPolska\Exceptions\ApiException;
 use Beziworld\PocztaPolska\Exceptions\AuthenticationFailed;
 use Beziworld\PocztaPolska\Exceptions\ConnectionFailed;
 use Beziworld\PocztaPolska\Support\Guid;
+use Beziworld\PocztaPolska\Support\HttpLogger;
 use Beziworld\PocztaPolska\Support\Soap;
 use DateTimeInterface;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Factory as HttpFactory;
+use Psr\Log\LoggerInterface;
 
 /**
  * Client of the e-Nadawca (Elektroniczny Nadawca) WebAPI.
@@ -35,12 +37,34 @@ use Illuminate\Http\Client\Factory as HttpFactory;
  * Shipments are collected in a buffer with addShipment, labels are printed
  * with getPrintForParcel and the buffer is handed over to Poczta Polska as
  * an envelope with sendEnvelope, on the same day as the first shipment was
- * added. Requests are SOAP 1.1 with HTTP Basic authentication; operations
- * that change data are never retried automatically.
+ * added. Requests are SOAP 1.1 with HTTP Basic authentication. Only the
+ * read-only operations listed in RETRYABLE_OPERATIONS are retried after
+ * transient failures; operations that change data (addShipment,
+ * sendEnvelope, clearEnvelope, ...) have no idempotency key and are sent
+ * exactly once.
  */
 final class ENadawcaClient
 {
     public const int SHIPMENT_LIMIT = 500;
+
+    /**
+     * Read-only operations that are safe to repeat after a connection error, HTTP 429 or a 5xx response.
+     */
+    public const array RETRYABLE_OPERATIONS = [
+        'hello',
+        'getPrintForParcel',
+        'getEnvelopeStatus',
+        'getEnvelopeContentFull',
+        'getEnvelopeContentShort',
+        'getOutboxBook',
+        'getEnvelopeBuforList',
+        'getUrzedyNadania',
+        'getPlacowkiPocztowe',
+        'getPlacowkaPocztowa',
+        'getKarty',
+        'getGuid',
+        'getUbezpieczeniaInfo',
+    ];
 
     private ?TrackingClient $tracking = null;
 
@@ -48,6 +72,7 @@ final class ENadawcaClient
         private readonly HttpFactory $http,
         private readonly PocztaPolskaConfig $config,
         private readonly ?string $connectionName = null,
+        private readonly ?LoggerInterface $logger = null,
     ) {}
 
     public function config(): PocztaPolskaConfig
@@ -65,7 +90,7 @@ final class ENadawcaClient
      */
     public function tracking(): TrackingClient
     {
-        return $this->tracking ??= new TrackingClient($this->http, $this->config);
+        return $this->tracking ??= new TrackingClient($this->http, $this->config, $this->logger);
     }
 
     /**
@@ -413,13 +438,22 @@ final class ENadawcaClient
         [$username, $password] = $this->config->credentials();
         $envelope = Soap::envelope(PocztaPolskaConfig::NAMESPACE, $operation, $parameters);
 
+        $request = $this->http->createPendingRequest()
+            ->timeout($this->config->timeout)
+            ->withBasicAuth($username, $password)
+            ->withHeaders(['SOAPAction' => PocztaPolskaConfig::NAMESPACE . '/' . $operation])
+            ->withBody($envelope, 'text/xml; charset=utf-8');
+
+        if ($this->logger !== null) {
+            $request->withMiddleware(HttpLogger::middleware($this->logger, 'Poczta Polska e-Nadawca'));
+        }
+
+        if (in_array($operation, self::RETRYABLE_OPERATIONS, true)) {
+            $request = $this->config->retryPolicy()->apply($request);
+        }
+
         try {
-            $response = $this->http->createPendingRequest()
-                ->timeout($this->config->timeout)
-                ->withBasicAuth($username, $password)
-                ->withHeaders(['SOAPAction' => PocztaPolskaConfig::NAMESPACE . '/' . $operation])
-                ->withBody($envelope, 'text/xml; charset=utf-8')
-                ->post($this->config->endpoint());
+            $response = $request->post($this->config->endpoint());
         } catch (ConnectionException $exception) {
             throw ConnectionFailed::during('e-Nadawca', $operation, $exception);
         }

@@ -8,11 +8,13 @@ use Beziworld\PocztaPolska\Data\TrackedShipment;
 use Beziworld\PocztaPolska\Exceptions\AuthenticationFailed;
 use Beziworld\PocztaPolska\Exceptions\ConnectionFailed;
 use Beziworld\PocztaPolska\Exceptions\TrackingException;
+use Beziworld\PocztaPolska\Support\HttpLogger;
 use Beziworld\PocztaPolska\Support\Soap;
 use Carbon\CarbonImmutable;
 use DateTimeInterface;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Factory as HttpFactory;
+use Psr\Log\LoggerInterface;
 
 /**
  * Client of the public "Śledzenie przesyłek" tracking web service.
@@ -22,12 +24,16 @@ use Illuminate\Http\Client\Factory as HttpFactory;
  * (sledzeniepp / PPSA) is used; it is intended for development and
  * one-off queries and checks one shipment per request. A dedicated
  * account with a higher limit is requested from Poczta Polska.
+ *
+ * Every operation of the service is read-only, so connection errors, HTTP
+ * 429 and 5xx responses are retried according to the configured policy.
  */
 final class TrackingClient
 {
     public function __construct(
         private readonly HttpFactory $http,
         private readonly PocztaPolskaConfig $config,
+        private readonly ?LoggerInterface $logger = null,
     ) {}
 
     /**
@@ -122,12 +128,17 @@ final class TrackingClient
             ],
         );
 
+        $request = $this->http->createPendingRequest()
+            ->timeout($this->config->timeout)
+            ->withHeaders(['SOAPAction' => '"urn:' . $operation . '"'])
+            ->withBody($envelope, 'text/xml; charset=utf-8');
+
+        if ($this->logger !== null) {
+            $request->withMiddleware(HttpLogger::middleware($this->logger, 'Poczta Polska tracking'));
+        }
+
         try {
-            $response = $this->http->createPendingRequest()
-                ->timeout($this->config->timeout)
-                ->withHeaders(['SOAPAction' => '"urn:' . $operation . '"'])
-                ->withBody($envelope, 'text/xml; charset=utf-8')
-                ->post($this->config->trackingEndpoint());
+            $response = $this->config->retryPolicy()->apply($request)->post($this->config->trackingEndpoint());
         } catch (ConnectionException $exception) {
             throw ConnectionFailed::during('the tracking service', $operation, $exception);
         }

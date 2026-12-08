@@ -23,11 +23,11 @@ arch('enums live in the Enums namespace')
     ->expect('Beziworld\PocztaPolska\Enums')
     ->toBeEnums();
 
-it('never retries requests automatically', function (): void {
+it('retries requests only through the retry policy', function (): void {
     $sources = '';
 
     foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator(__DIR__ . '/../../src')) as $file) {
-        if ($file instanceof SplFileInfo && $file->isFile()) {
+        if ($file instanceof SplFileInfo && $file->isFile() && $file->getFilename() !== 'RetryPolicy.php') {
             $sources .= (string) file_get_contents($file->getPathname());
         }
     }
